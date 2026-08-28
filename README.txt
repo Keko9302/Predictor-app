@@ -1,33 +1,23 @@
-PREDICTOR – Football Analytics prototype + real API layer
+PREDICTOR PRO v4
 
-1. API provider
-   API-FOOTBALL v3 (API-SPORTS)
-   Base URL: https://v3.football.api-sports.io
+Render settings
+- Build command: npm install
+- Start command: npm start
+- Environment variable: API_FOOTBALL_KEY
 
-2. Get an API key
-   Create an API-FOOTBALL/API-SPORTS account and copy your key.
+What changed
+- Full professional redesign
+- No demo data anywhere in production flow
+- Current feed filters finished/cancelled/postponed matches
+- Current feed includes today + tomorrow upcoming matches, sorted by kick-off
+- Live view
+- Own Poisson-based goal model on demand
+- Over 1.5 / 2.5 / 3.5, BTTS, expected goals, likely score
+- Odds-based value calculation where available
+- Corners/cards market panels, without invented probabilities
+- Favorites stored locally
+- No service worker: avoids stale-cache fallback problems
+- Cache-Control no-store/no-cache for app shell and API
 
-3. macOS/Linux start
-   cd predictor-prototype
-   API_FOOTBALL_KEY="YOUR_KEY" npm start
-
-4. Windows PowerShell
-   cd predictor-prototype
-   $env:API_FOOTBALL_KEY="YOUR_KEY"
-   npm start
-
-5. Open
-   http://localhost:8787
-
-Without a key, the app starts in demo fallback mode.
-
-Implemented backend endpoints:
-- GET /api/status
-- GET /api/today?date=YYYY-MM-DD
-- GET /api/live
-- GET /api/fixture/:id/analysis
-
-The API key stays on the server and is not exposed in browser JavaScript.
-Live fixture cache: 15 sec. Daily fixtures cache: 5 min. Predictions/odds cache: 10 min.
-
-Important: API availability, odds markets and prediction coverage depend on league/provider coverage and account quota.
+Important
+The free API-FOOTBALL plan has a small daily request allowance. Detailed match analysis is loaded only when a user opens a match.

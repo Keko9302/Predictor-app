@@ -1,265 +1,151 @@
+
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {readFile,stat} from 'node:fs/promises';
+import {extname,join,normalize} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
-const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const PORT = Number(process.env.PORT || 8787);
-const API_KEY = process.env.API_FOOTBALL_KEY || '';
-const API_BASE = 'https://v3.football.api-sports.io';
-const TZ = 'Europe/Bucharest';
+const ROOT=fileURLToPath(new URL('.',import.meta.url));
+const PORT=Number(process.env.PORT||8787);
+const API_KEY=process.env.API_FOOTBALL_KEY||'';
+const API_BASE='https://v3.football.api-sports.io';
+const TZ='Europe/Bucharest';
+const cache=new Map();
 
-const MIME = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.png':'image/png','.svg':'image/svg+xml'};
-const cache = new Map();
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.json':'application/json; charset=utf-8','.png':'image/png','.svg':'image/svg+xml'};
 
-function json(res, status, data){
-  res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
-  res.end(JSON.stringify(data));
+function sendJson(res,status,data){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store, max-age=0'});res.end(JSON.stringify(data))}
+function localDate(offsetDays=0){
+ const d=new Date(Date.now()+offsetDays*86400000);
+ return new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
 }
-function localDate(){
-  return new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+async function api(path,ttl=60000){
+ if(!API_KEY)throw Object.assign(new Error('Hiányzik az API_FOOTBALL_KEY'),{status:503});
+ const now=Date.now(),hit=cache.get(path);
+ if(hit&&now-hit.at<ttl)return hit.data;
+ const r=await fetch(API_BASE+path,{headers:{'x-apisports-key':API_KEY}});
+ const data=await r.json().catch(()=>({}));
+ if(!r.ok)throw Object.assign(new Error(`API-FOOTBALL HTTP ${r.status}`),{status:502});
+ if(data.errors&&Object.keys(data.errors).length)throw Object.assign(new Error('API-FOOTBALL: '+JSON.stringify(data.errors)),{status:502});
+ cache.set(path,{at:now,data});return data;
 }
-async function api(path, ttl=60_000){
-  if(!API_KEY) throw Object.assign(new Error('API_FOOTBALL_KEY nincs beállítva.'),{code:'NO_KEY'});
-  const key = path;
-  const hit = cache.get(key);
-  if(hit && Date.now()-hit.at < ttl) return hit.data;
-  const r = await fetch(API_BASE + path, {headers:{'x-apisports-key':API_KEY,'accept':'application/json'}});
-  if(!r.ok) throw new Error(`API-FOOTBALL hiba: HTTP ${r.status}`);
-  const data = await r.json();
-  if(data.errors && Object.keys(data.errors).length) throw new Error(`API-FOOTBALL: ${JSON.stringify(data.errors)}`);
-  cache.set(key,{at:Date.now(),data});
-  return data;
+function toMatch(x){
+ const d=new Date(x.fixture.date);
+ const time=new Intl.DateTimeFormat('hu-HU',{timeZone:TZ,hour:'2-digit',minute:'2-digit',hour12:false}).format(d);
+ const st=x.fixture.status.short;
+ const live=['1H','HT','2H','ET','BT','P','SUSP','INT'].includes(st);
+ return {id:x.fixture.id,league:`${x.league.country||''} · ${x.league.name||''}`.replace(/^ · /,''),leagueLogo:x.league.logo||'',time,timestamp:x.fixture.timestamp,status:st,elapsed:x.fixture.status.elapsed||null,live,home:x.teams.home.name,away:x.teams.away.name,homeId:x.teams.home.id,awayId:x.teams.away.id,homeLogo:x.teams.home.logo||'',awayLogo:x.teams.away.logo||'',goals:x.goals};
 }
-function fixtureToMatch(x){
-  const d = new Date(x.fixture.date);
-  const time = new Intl.DateTimeFormat('hu-HU',{timeZone:TZ,hour:'2-digit',minute:'2-digit',hour12:false}).format(d);
-  return {
-    id:x.fixture.id,
-    league:`${x.league.country || ''} · ${x.league.name}`,
-    leagueLogo:x.league.logo,
-    time,
-    timestamp:x.fixture.timestamp,
-    status:x.fixture.status.short,
-    elapsed:x.fixture.status.elapsed,
-    home:x.teams.home.name,
-    away:x.teams.away.name,
-    homeLogo:x.teams.home.logo,
-    awayLogo:x.teams.away.logo,
-    score:{home:x.goals.home,away:x.goals.away},
-    venue:x.fixture.venue?.name || '',
-    live:['1H','HT','2H','ET','BT','P','SUSP','INT'].includes(x.fixture.status.short)
-  };
-}
-function pickMarket(bookmakers, names){
-  for(const bookmaker of bookmakers || []){
-    for(const bet of bookmaker.bets || []){
-      if(names.some(n => bet.name?.toLowerCase().includes(n))){
-        const values=(bet.values||[]).map(v=>({value:v.value,odd:Number(v.odd)})).filter(v=>Number.isFinite(v.odd));
-        if(values.length) return {name:bet.name,bookmaker:bookmaker.name,values};
-      }
-    }
-  }
-  return null;
-}
-function probabilityFromPrediction(pred){
-  const pct = v => Number(String(v||'0').replace('%','')) || 0;
-  return {home:pct(pred?.percent?.home),draw:pct(pred?.percent?.draw),away:pct(pred?.percent?.away)};
+const VISIBLE=new Set(['TBD','NS','1H','HT','2H','ET','BT','P','SUSP','INT']);
+const LIVE=new Set(['1H','HT','2H','ET','BT','P','SUSP','INT']);
+
+async function currentMatches(){
+ const dates=[localDate(0),localDate(1)];
+ const batches=await Promise.all(dates.map(d=>api(`/fixtures?date=${encodeURIComponent(d)}&timezone=${encodeURIComponent(TZ)}`,120000)));
+ const now=Math.floor(Date.now()/1000);
+ let fx=batches.flatMap(x=>x.response||[]);
+ fx=fx.filter(x=>VISIBLE.has(x.fixture.status.short));
+ // Extra guard: NS/TBD fixture must not be stale in the past by more than 15 minutes.
+ fx=fx.filter(x=>LIVE.has(x.fixture.status.short)||x.fixture.timestamp>=now-900);
+ const seen=new Set();
+ return fx.filter(x=>!seen.has(x.fixture.id)&&seen.add(x.fixture.id)).sort((a,b)=>a.fixture.timestamp-b.fixture.timestamp).map(toMatch);
 }
 
-function num(v, fallback=0){
-  const n=Number(v);
-  return Number.isFinite(n)?n:fallback;
+function poisson(k,l){let f=1;for(let i=2;i<=k;i++)f*=i;return Math.exp(-l)*Math.pow(l,k)/f}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function overProb(lambda,line){
+ const maxUnder=Math.floor(line);
+ let under=0;for(let k=0;k<=maxUnder;k++)under+=poisson(k,lambda);
+ return (1-under)*100;
 }
-function clamp(v,min,max){ return Math.max(min,Math.min(max,v)); }
-function poissonPmf(k,lambda){
-  let fact=1;
-  for(let i=2;i<=k;i++) fact*=i;
-  return Math.exp(-lambda)*Math.pow(lambda,k)/fact;
-}
-function poissonCdf(k,lambda){
-  let sum=0;
-  for(let i=0;i<=k;i++) sum+=poissonPmf(i,lambda);
-  return sum;
-}
-function pct01(v){ return Math.round(clamp(v,0,1)*1000)/10; }
-function parseAvg(v,fallback){
-  const n=Number(v);
-  return Number.isFinite(n) && n>=0 ? n : fallback;
-}
-function bestScore(lambdaHome,lambdaAway){
-  let best={home:0,away:0,p:0};
-  for(let h=0;h<=6;h++) for(let a=0;a<=6;a++){
-    const p=poissonPmf(h,lambdaHome)*poissonPmf(a,lambdaAway);
-    if(p>best.p) best={home:h,away:a,p};
-  }
-  return {...best,probability:pct01(best.p)};
-}
-function findOdd(market,label){
-  if(!market?.values) return null;
-  const norm=x=>String(x||'').toLowerCase().replace(/\s+/g,' ').trim();
-  const target=norm(label);
-  const exact=market.values.find(v=>norm(v.value)===target);
-  if(exact) return exact.odd;
-  const loose=market.values.find(v=>norm(v.value).includes(target));
-  return loose?.odd || null;
-}
-function valueInfo(probabilityPct, odd){
-  if(!odd || odd<=1) return {odd:null,implied:null,edge:null,ev:null,isValue:false};
-  const p=probabilityPct/100;
-  const implied=1/odd;
-  const edge=p-implied;
-  const ev=p*odd-1;
-  return {
-    odd:Number(odd.toFixed(2)),
-    implied:pct01(implied),
-    edge:Math.round(edge*1000)/10,
-    ev:Math.round(ev*1000)/10,
-    isValue:ev>0.03
-  };
-}
-function buildGoalModel(homeStats,awayStats,goalMarket){
-  const hs=homeStats?.response || {};
-  const as=awayStats?.response || {};
-  const hf=hs.goals?.for?.average || {};
-  const ha=hs.goals?.against?.average || {};
-  const af=as.goals?.for?.average || {};
-  const aa=as.goals?.against?.average || {};
+function bttsProb(lh,la){return (1-Math.exp(-lh))*(1-Math.exp(-la))*100}
+function mostLikely(lh,la){let best={p:-1,h:0,a:0};for(let h=0;h<=6;h++)for(let a=0;a<=6;a++){const p=poisson(h,lh)*poisson(a,la);if(p>best.p)best={p,h,a}}return `${best.h}–${best.a}`}
 
-  const homeFor=parseAvg(hf.home,parseAvg(hf.total,1.35));
-  const homeAgainst=parseAvg(ha.home,parseAvg(ha.total,1.20));
-  const awayFor=parseAvg(af.away,parseAvg(af.total,1.10));
-  const awayAgainst=parseAvg(aa.away,parseAvg(aa.total,1.35));
-
-  // Saját v1 modell: támadó átlag + ellenfél védekezési átlag, enyhe hazai pálya súllyal.
-  const lambdaHome=clamp((homeFor*0.58 + awayAgainst*0.42)*1.04,0.25,3.6);
-  const lambdaAway=clamp((awayFor*0.58 + homeAgainst*0.42)*0.98,0.20,3.4);
-  const lambdaTotal=lambdaHome+lambdaAway;
-
-  const over15=pct01(1-poissonCdf(1,lambdaTotal));
-  const over25=pct01(1-poissonCdf(2,lambdaTotal));
-  const over35=pct01(1-poissonCdf(3,lambdaTotal));
-  const under25=pct01(poissonCdf(2,lambdaTotal));
-  const btts=pct01((1-Math.exp(-lambdaHome))*(1-Math.exp(-lambdaAway)));
-  const home05=pct01(1-Math.exp(-lambdaHome));
-  const away05=pct01(1-Math.exp(-lambdaAway));
-  const home15=pct01(1-poissonCdf(1,lambdaHome));
-  const away15=pct01(1-poissonCdf(1,lambdaAway));
-
-  const playedHome=num(hs.fixtures?.played?.home,0);
-  const playedAway=num(as.fixtures?.played?.away,0);
-  const sample=Math.min(playedHome,playedAway);
-  const confidence=Math.round(clamp(52 + sample*3,55,92));
-
-  const markets=[
-    {key:'over15',label:'Over 1.5',probability:over15, value:valueInfo(over15,findOdd(goalMarket,'Over 1.5'))},
-    {key:'over25',label:'Over 2.5',probability:over25, value:valueInfo(over25,findOdd(goalMarket,'Over 2.5'))},
-    {key:'under25',label:'Under 2.5',probability:under25, value:valueInfo(under25,findOdd(goalMarket,'Under 2.5'))},
-    {key:'over35',label:'Over 3.5',probability:over35, value:valueInfo(over35,findOdd(goalMarket,'Over 3.5'))},
-    {key:'btts',label:'BTTS – Igen',probability:btts, value:{odd:null,implied:null,edge:null,ev:null,isValue:false}}
-  ];
-  const ranked=[...markets].sort((a,b)=>b.probability-a.probability);
-  const valueBets=markets.filter(x=>x.value.isValue).sort((a,b)=>(b.value.ev||0)-(a.value.ev||0));
-  return {
-    version:'Goal Model v1.0',
-    method:'Home/away attacking and defensive goal averages + independent Poisson distribution',
-    expectedGoals:{home:Number(lambdaHome.toFixed(2)),away:Number(lambdaAway.toFixed(2)),total:Number(lambdaTotal.toFixed(2))},
-    inputs:{homeFor:Number(homeFor.toFixed(2)),homeAgainst:Number(homeAgainst.toFixed(2)),awayFor:Number(awayFor.toFixed(2)),awayAgainst:Number(awayAgainst.toFixed(2)),playedHome,playedAway},
-    probabilities:{over15,over25,under25,over35,btts,home05,away05,home15,away15},
-    likelyScore:bestScore(lambdaHome,lambdaAway),
-    confidence,
-    markets,
-    bestProbability:ranked[0],
-    bestValue:valueBets[0] || null
-  };
+async function teamForm(teamId){
+ const d=await api(`/fixtures?team=${teamId}&last=10&timezone=${encodeURIComponent(TZ)}`,10*60_000);
+ const completed=(d.response||[]).filter(x=>['FT','AET','PEN'].includes(x.fixture.status.short)).slice(-10);
+ let gf=0,ga=0,homeGF=0,homeGA=0,awayGF=0,awayGA=0,hc=0,ac=0;
+ for(const x of completed){
+   const isHome=x.teams.home.id===teamId;
+   const a=x.goals.home??0,b=x.goals.away??0;
+   if(isHome){gf+=a;ga+=b;homeGF+=a;homeGA+=b;hc++} else {gf+=b;ga+=a;awayGF+=b;awayGA+=a;ac++}
+ }
+ const n=Math.max(1,completed.length);
+ return {n,gf:gf/n,ga:ga/n,homeGF:hc?homeGF/hc:null,homeGA:hc?homeGA/hc:null,awayGF:ac?awayGF/ac:null,awayGA:ac?awayGA/ac:null};
+}
+function buildGoalModel(h,a){
+ const homeAttack=h.homeGF??h.gf, homeDefense=h.homeGA??h.ga;
+ const awayAttack=a.awayGF??a.gf, awayDefense=a.awayGA??a.ga;
+ const lh=clamp((homeAttack+awayDefense)/2*1.08,.25,3.5);
+ const la=clamp((awayAttack+homeDefense)/2*.96,.20,3.2);
+ const total=lh+la;
+ return {lambdaHome:lh,lambdaAway:la,over15:overProb(total,1.5),over25:overProb(total,2.5),over35:overProb(total,3.5),btts:bttsProb(lh,la),mostLikelyScore:mostLikely(lh,la)};
+}
+function findMarket(odds,keywords){
+ const books=odds?.response?.[0]?.bookmakers||[];
+ for(const b of books)for(const bet of b.bets||[]){
+   const name=(bet.name||'').toLowerCase();
+   if(keywords.some(k=>name.includes(k))){
+     const vals=bet.values||[];
+     let pick=vals.find(v=>/over 9\.5|over 4\.5/i.test(v.value))||vals.find(v=>/over/i.test(v.value))||vals[0];
+     if(pick?.odd)return {market:`${bet.name} · ${pick.value}`,odds:Number(pick.odd),implied:100/Number(pick.odd),source:b.name||'Bookmaker'};
+   }
+ }
+ return null;
+}
+function goalValue(model,odds){
+ const books=odds?.response?.[0]?.bookmakers||[];
+ for(const b of books)for(const bet of b.bets||[]){
+   if(!/goals over\/under|over\/under/i.test(bet.name||''))continue;
+   const pick=(bet.values||[]).find(v=>/over 2\.5/i.test(v.value));
+   if(pick?.odd){
+     const odd=Number(pick.odd),p=model.over25/100,ev=(p*odd-1)*100;
+     return {label:`Over 2.5 @ ${odd.toFixed(2)}`,ev};
+   }
+ }
+ return null;
 }
 
-async function handleApi(req,res,url){
-  try{
-    if(url.pathname==='/api/status') return json(res,200,{ok:true,provider:'API-FOOTBALL v3',configured:Boolean(API_KEY),timezone:TZ});
-    if(url.pathname==='/api/today'){
-      const date=url.searchParams.get('date') || localDate();
-      const data=await api(`/fixtures?date=${encodeURIComponent(date)}&timezone=${encodeURIComponent(TZ)}`, 5*60_000);
-      return json(res,200,{source:'api-football',date,results:data.results,matches:data.response.map(fixtureToMatch)});
-    }
-    if(url.pathname==='/api/live'){
-      const data=await api('/fixtures?live=all',15_000);
-      return json(res,200,{source:'api-football',results:data.results,matches:data.response.map(fixtureToMatch)});
-    }
+async function analysis(id){
+ const f=await api(`/fixtures?id=${id}`,30000);
+ const raw=f.response?.[0];if(!raw)throw Object.assign(new Error('Meccs nem található'),{status:404});
+ const [hf,af,odds]=await Promise.all([
+   teamForm(raw.teams.home.id),teamForm(raw.teams.away.id),
+   api(`/odds?fixture=${id}`,10*60_000).catch(()=>({response:[]}))
+ ]);
+ const goalModel=buildGoalModel(hf,af);
+ return {
+   match:toMatch(raw),goalModel,goalValue:goalValue(goalModel,odds),
+   cornerInfo:findMarket(odds,['corner']),
+   cardInfo:findMarket(odds,['card','booking'])
+ };
+}
 
-    const goalsDetail=url.pathname.match(/^\/api\/fixture\/(\d+)\/goals$/);
-    if(goalsDetail){
-      const id=goalsDetail[1];
-      const fx=await api(`/fixtures?id=${id}`,30_000);
-      const raw=fx.response?.[0];
-      if(!raw) return json(res,404,{error:'A meccs nem található.'});
-      const leagueId=raw.league?.id;
-      const season=raw.league?.season;
-      const homeId=raw.teams?.home?.id;
-      const awayId=raw.teams?.away?.id;
-      if(!leagueId || !season || !homeId || !awayId) return json(res,422,{error:'Nincs elég adat a gólmodellhez.'});
-      const [homeStats,awayStats,odds] = await Promise.all([
-        api(`/teams/statistics?league=${leagueId}&season=${season}&team=${homeId}`,30*60_000),
-        api(`/teams/statistics?league=${leagueId}&season=${season}&team=${awayId}`,30*60_000),
-        api(`/odds?fixture=${id}`,10*60_000).catch(()=>({response:[]}))
-      ]);
-      const bookmakers=odds.response?.[0]?.bookmakers || [];
-      const goalMarket=pickMarket(bookmakers,['goals over/under','over/under']);
-      const model=buildGoalModel(homeStats,awayStats,goalMarket);
-      return json(res,200,{source:'predictor-own-model',match:fixtureToMatch(raw),bookmaker:goalMarket?.bookmaker||null,model});
-    }
-    const detail=url.pathname.match(/^\/api\/fixture\/(\d+)\/analysis$/);
-    if(detail){
-      const id=detail[1];
-      const [fx,pred,odds] = await Promise.all([
-        api(`/fixtures?id=${id}`,30_000),
-        api(`/predictions?fixture=${id}`,10*60_000).catch(()=>({response:[]})),
-        api(`/odds?fixture=${id}`,10*60_000).catch(()=>({response:[]}))
-      ]);
-      if(!fx.response?.[0]) return json(res,404,{error:'A meccs nem található.'});
-      const p=pred.response?.[0];
-      const oddRoot=odds.response?.[0];
-      const bookmakers=oddRoot?.bookmakers || [];
-      const markets={
-        matchWinner:pickMarket(bookmakers,['match winner','1x2']),
-        goals:pickMarket(bookmakers,['goals over/under','over/under']),
-        corners:pickMarket(bookmakers,['corners over under','corner']),
-        cards:pickMarket(bookmakers,['cards over under','card'])
-      };
-      return json(res,200,{
-        source:'api-football',
-        match:fixtureToMatch(fx.response[0]),
-        prediction:p?{
-          winner:p.predictions?.winner?.name || null,
-          advice:p.predictions?.advice || null,
-          probabilities:probabilityFromPrediction(p.predictions),
-          goals:p.predictions?.goals || null,
-          underOver:p.predictions?.under_over || null,
-          teams:p.teams || null,
-          comparison:p.comparison || null
-        }:null,
-        markets
-      });
-    }
-    return json(res,404,{error:'Ismeretlen API végpont.'});
-  }catch(err){
-    if(err.code==='NO_KEY') return json(res,503,{error:'API key missing',code:'NO_KEY',help:'Állítsd be az API_FOOTBALL_KEY környezeti változót.'});
-    console.error(err);
-    return json(res,502,{error:err.message || 'Külső API hiba'});
-  }
+async function serveStatic(req,res,url){
+ let p=decodeURIComponent(url.pathname);
+ if(p==='/'||p==='')p='/index.html';
+ const safe=normalize(p).replace(/^(\.\.[/\\])+/, '');
+ const file=join(ROOT,safe);
+ if(!file.startsWith(ROOT))return sendJson(res,403,{error:'Forbidden'});
+ try{
+   const s=await stat(file);if(!s.isFile())throw new Error();
+   const data=await readFile(file);
+   res.writeHead(200,{'content-type':MIME[extname(file)]||'application/octet-stream','cache-control':'no-cache, no-store, must-revalidate'});
+   res.end(data);
+ }catch{sendJson(res,404,{error:'Not found'})}
 }
 
 const server=http.createServer(async(req,res)=>{
-  const url=new URL(req.url,`http://${req.headers.host}`);
-  if(url.pathname.startsWith('/api/')) return handleApi(req,res,url);
-  let rel=url.pathname==='/'?'index.html':decodeURIComponent(url.pathname.slice(1));
-  rel=normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-  const path=join(ROOT,rel);
-  if(!path.startsWith(ROOT)) {res.writeHead(403);return res.end('Forbidden');}
-  try{
-    const s=await stat(path); if(!s.isFile()) throw new Error('not file');
-    const body=await readFile(path);
-    res.writeHead(200,{'content-type':MIME[extname(path)]||'application/octet-stream'});res.end(body);
-  }catch{res.writeHead(404,{'content-type':'text/plain; charset=utf-8'});res.end('Not found');}
+ const url=new URL(req.url,`http://${req.headers.host||'localhost'}`);
+ try{
+   if(url.pathname==='/api/status')return sendJson(res,200,{ok:true,configured:Boolean(API_KEY),provider:'API-FOOTBALL v3',timezone:TZ,version:'4.0'});
+   if(url.pathname==='/api/matches/current'){const matches=await currentMatches();return sendJson(res,200,{matches,count:matches.length,dates:[localDate(0),localDate(1)]})}
+   if(url.pathname==='/api/matches/live'){
+     const d=await api('/fixtures?live=all',15000);const matches=(d.response||[]).filter(x=>LIVE.has(x.fixture.status.short)).sort((a,b)=>a.fixture.timestamp-b.fixture.timestamp).map(toMatch);
+     return sendJson(res,200,{matches,count:matches.length});
+   }
+   const m=url.pathname.match(/^\/api\/match\/(\d+)\/analysis$/);
+   if(m){const data=await analysis(Number(m[1]));return sendJson(res,200,data)}
+   return serveStatic(req,res,url);
+ }catch(e){console.error(e);sendJson(res,e.status||500,{error:e.message||'Server error'})}
 });
-server.listen(PORT,()=>console.log(`Predictor: http://localhost:${PORT} | API key: ${API_KEY?'OK':'nincs (demo fallback)'}`));
+server.listen(PORT,'0.0.0.0',()=>console.log(`Predictor Pro v4 listening on ${PORT}`));
