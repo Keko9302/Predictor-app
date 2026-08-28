@@ -32,9 +32,73 @@ async function liveView(){main.innerHTML=`<section class="section card"><div cla
 function render(view){currentView=view;document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));document.querySelectorAll('.tab').forEach(el=>el.classList.toggle('active',el.dataset.view===view));if(view==='overview')main.innerHTML=overview();else if(view==='matches')main.innerHTML=matchesView();else if(view==='tips')main.innerHTML=tipsView();else if(view==='favorites')main.innerHTML=favoriteView();else if(view==='analysis')main.innerHTML=analysisView();else if(view==='live'){liveView();return}else if(view==='strategies')main.innerHTML=generic('STRATÉGIÁK','Bankroll-kezelési sablonok, value bet és kombinációs stratégiák helye.');else main.innerHTML=generic('BEÁLLÍTÁSOK','API állapot, értesítések, ligák és piacok személyre szabása.');bindDynamic()}
 function bindDynamic(){document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>render(b.dataset.view));document.querySelectorAll('[data-fav]').forEach(b=>b.onclick=e=>{e.stopPropagation();const id=Number(b.dataset.fav);favorites=favorites.includes(id)?favorites.filter(x=>x!==id):[...favorites,id];localStorage.setItem('predictor-favs',JSON.stringify(favorites));showToast(favorites.includes(id)?'Hozzáadva a kedvencekhez':'Eltávolítva');render(currentView)});document.querySelectorAll('[data-market]').forEach(b=>b.onclick=()=>openMarket(Number(b.dataset.id),b.dataset.market));document.querySelectorAll('[data-open]').forEach(row=>row.onclick=e=>{if(e.target.closest('[data-fav]'))return;openMarket(Number(row.dataset.open),'goals')})}
 function fmtValues(m){if(!m?.values?.length)return 'Nincs elérhető odds';return m.values.slice(0,8).map(v=>`<span class="odd-pill">${esc(v.value)} <b>${v.odd.toFixed(2)}</b></span>`).join('')}
-async function openMarket(id,type){const m=matches.find(x=>x.id===id);if(!m)return;modal.classList.add('open');modal.setAttribute('aria-hidden','false');if(m.demo){const o=m[type];modalBody.innerHTML=`<div class="signal">● DEMO JELZÉS</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><div class="detail-grid"><div class="detail-box"><div class="muted">Piac</div><strong>${esc(o.line)}</strong></div><div class="detail-box"><div class="muted">Valószínűség</div><strong style="color:var(--orange)">${o.p}%</strong></div><div class="detail-box"><div class="muted">Odds</div><strong>${o.odd.toFixed(2)}</strong></div></div><p class="muted">Demo adat. Indítsd a backendet API_FOOTBALL_KEY kulccsal a valódi elemzéshez.</p>`;return}
+function metric(label,value,sub=''){
+  return `<div class="detail-box"><div class="muted">${esc(label)}</div><strong>${esc(value)}</strong>${sub?`<div class="muted small">${esc(sub)}</div>`:''}</div>`;
+}
+function goalMarketRows(model){
+  return (model.markets||[]).map(x=>{
+    const v=x.value||{};
+    const odd=v.odd?` @ ${v.odd.toFixed(2)}`:'';
+    const value=v.isValue?`<span class="value-tag">VALUE +${v.ev.toFixed(1)}%</span>`:'';
+    return `<div class="goal-row"><div><strong>${esc(x.label)}</strong>${odd}<div class="muted small">Modell valószínűség</div></div><div class="goal-prob">${x.probability}% ${value}</div></div>`;
+  }).join('');
+}
+async function openMarket(id,type){
+  const m=matches.find(x=>x.id===id);if(!m)return;
+  modal.classList.add('open');modal.setAttribute('aria-hidden','false');
+  if(m.demo){
+    const o=m[type];
+    modalBody.innerHTML=`<div class="signal">● DEMO JELZÉS</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><div class="detail-grid"><div class="detail-box"><div class="muted">Piac</div><strong>${esc(o.line)}</strong></div><div class="detail-box"><div class="muted">Valószínűség</div><strong style="color:var(--orange)">${o.p}%</strong></div><div class="detail-box"><div class="muted">Odds</div><strong>${o.odd.toFixed(2)}</strong></div></div><p class="muted">Demo adat. Indítsd a backendet API_FOOTBALL_KEY kulccsal a valódi elemzéshez.</p>`;
+    return;
+  }
+
+  if(type==='goals'){
+    modalBody.innerHTML=`<div class="signal">● SAJÁT GÓLMODELL</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><p class="muted">Hazai/idegenbeli támadó és védekező gólátlagok elemzése…</p>`;
+    try{
+      const r=await fetch(`/api/fixture/${id}/goals`);
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||'Gólmodell hiba');
+      const g=d.model;
+      const best=g.bestValue;
+      modalBody.innerHTML=`
+        <div class="signal">● ${esc(g.version)} · SAJÁT MODELL</div>
+        <h2>${esc(m.home)} – ${esc(m.away)}</h2>
+        <div class="hero-prediction">
+          <div><div class="muted">Várható gól</div><strong>${g.expectedGoals.home} – ${g.expectedGoals.away}</strong></div>
+          <div><div class="muted">Legvalószínűbb eredmény</div><strong>${g.likelyScore.home} – ${g.likelyScore.away}</strong></div>
+          <div><div class="muted">Adatbizalom</div><strong>${g.confidence}%</strong></div>
+        </div>
+        <div class="detail-grid">
+          ${metric('Over 1.5',`${g.probabilities.over15}%`)}
+          ${metric('Over 2.5',`${g.probabilities.over25}%`)}
+          ${metric('Over 3.5',`${g.probabilities.over35}%`)}
+          ${metric('BTTS – Igen',`${g.probabilities.btts}%`)}
+          ${metric(`${m.home} 0.5+`,`${g.probabilities.home05}%`)}
+          ${metric(`${m.away} 0.5+`,`${g.probabilities.away05}%`)}
+        </div>
+        <h3>Gólpiacok</h3>
+        <div class="goal-market-list">${goalMarketRows(g)}</div>
+        ${best?`<div class="value-box"><div class="muted">LEGJOBB VALUE JELZÉS</div><strong>${esc(best.label)} @ ${best.value.odd.toFixed(2)}</strong><div>Modell: ${best.probability}% · Piaci implied: ${best.value.implied}% · EV: +${best.value.ev.toFixed(1)}%</div></div>`:''}
+        <h3>Modell bemeneti adatok</h3>
+        <div class="detail-grid">
+          ${metric('Hazai rúgott / hazai',g.inputs.homeFor)}
+          ${metric('Hazai kapott / hazai',g.inputs.homeAgainst)}
+          ${metric('Vendég rúgott / idegen',g.inputs.awayFor)}
+          ${metric('Vendég kapott / idegen',g.inputs.awayAgainst)}
+        </div>
+        <p class="muted small">${esc(g.method)}. Minta: ${g.inputs.playedHome} hazai és ${g.inputs.playedAway} idegenbeli bajnoki mérkőzés. A százalékok becslések, nem garantált fogadási eredmények.</p>`;
+    }catch(e){
+      modalBody.innerHTML=`<h2>Nem sikerült a gólmodell</h2><p class="muted">${esc(e.message)}</p><p class="muted small">Egyes ligáknál az ingyenes API nem ad teljes csapatstatisztikát.</p>`;
+    }
+    return;
+  }
+
   modalBody.innerHTML=`<div class="signal">● API LEKÉRÉS</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><p class="muted">Predikció és odds betöltése…</p>`;
-  try{const r=await fetch(`/api/fixture/${id}/analysis`);const d=await r.json();if(!r.ok)throw new Error(d.error||'API hiba');const p=d.prediction;const market=d.markets?.[type];modalBody.innerHTML=`<div class="signal">● VALÓDI API ELEMZÉS</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><p class="muted">${p?.advice?esc(p.advice):'A szolgáltató ehhez a meccshez nem adott szöveges tanácsot.'}</p><div class="detail-grid"><div class="detail-box"><div class="muted">Hazai</div><strong>${p?.probabilities?.home ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Döntetlen</div><strong>${p?.probabilities?.draw ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Vendég</div><strong>${p?.probabilities?.away ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Várható gól</div><strong>${esc(p?.underOver || p?.goals?.home+'–'+p?.goals?.away || '—')}</strong></div></div><h3>${type==='goals'?'Gól':type==='corners'?'Szöglet':'Lap'} oddsok</h3><div class="odds-wrap">${fmtValues(market)}</div><p class="muted small">Bookmaker: ${esc(market?.bookmaker || 'nincs adat')}. Az API-predikció nem garantált fogadási eredmény.</p>`}catch(e){modalBody.innerHTML=`<h2>Nem sikerült az elemzés</h2><p class="muted">${esc(e.message)}</p>`}}
+  try{
+    const r=await fetch(`/api/fixture/${id}/analysis`);const d=await r.json();if(!r.ok)throw new Error(d.error||'API hiba');const p=d.prediction;const market=d.markets?.[type];
+    modalBody.innerHTML=`<div class="signal">● VALÓDI API ELEMZÉS</div><h2>${esc(m.home)} – ${esc(m.away)}</h2><p class="muted">${p?.advice?esc(p.advice):'A szolgáltató ehhez a meccshez nem adott szöveges tanácsot.'}</p><div class="detail-grid"><div class="detail-box"><div class="muted">Hazai</div><strong>${p?.probabilities?.home ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Döntetlen</div><strong>${p?.probabilities?.draw ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Vendég</div><strong>${p?.probabilities?.away ?? '—'}%</strong></div><div class="detail-box"><div class="muted">Várható gól</div><strong>${esc(p?.underOver || p?.goals?.home+'–'+p?.goals?.away || '—')}</strong></div></div><h3>${type==='corners'?'Szöglet':'Lap'} oddsok</h3><div class="odds-wrap">${fmtValues(market)}</div><p class="muted small">Bookmaker: ${esc(market?.bookmaker || 'nincs adat')}. Az API-predikció nem garantált fogadási eredmény.</p>`;
+  }catch(e){modalBody.innerHTML=`<h2>Nem sikerült az elemzés</h2><p class="muted">${esc(e.message)}</p>`;}
+}
 function showToast(msg){let t=document.querySelector('.toast');if(!t){t=document.createElement('div');t.className='toast';document.body.appendChild(t)}t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800)}
 async function loadApi(){try{const s=await fetch('/api/status');if(!s.ok)throw new Error();const status=await s.json();if(!status.configured){apiMode='demo';render(currentView);return}const r=await fetch('/api/today');if(!r.ok)throw new Error();const d=await r.json();matches=d.matches.slice(0,60).map(apiToUi);apiMode='live';render(currentView);showToast(`${matches.length} valódi meccs betöltve`)}catch{apiMode='demo';matches=structuredClone(demoMatches);render(currentView)}}
 document.getElementById('menuBtn').onclick=()=>{drawer.classList.add('open');drawer.setAttribute('aria-hidden','false')};document.getElementById('closeDrawer').onclick=()=>drawer.classList.remove('open');drawer.onclick=e=>{if(e.target===drawer)drawer.classList.remove('open')};document.querySelectorAll('.drawer-link').forEach(b=>b.onclick=()=>{drawer.classList.remove('open');render(b.dataset.view)});document.getElementById('modalClose').onclick=()=>modal.classList.remove('open');modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open')};document.getElementById('notifBtn').onclick=()=>showToast('Nincs új értesítés');document.getElementById('profileBtn').onclick=()=>showToast('Profil megnyitása');

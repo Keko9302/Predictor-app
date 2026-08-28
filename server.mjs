@@ -67,6 +67,113 @@ function probabilityFromPrediction(pred){
   return {home:pct(pred?.percent?.home),draw:pct(pred?.percent?.draw),away:pct(pred?.percent?.away)};
 }
 
+function num(v, fallback=0){
+  const n=Number(v);
+  return Number.isFinite(n)?n:fallback;
+}
+function clamp(v,min,max){ return Math.max(min,Math.min(max,v)); }
+function poissonPmf(k,lambda){
+  let fact=1;
+  for(let i=2;i<=k;i++) fact*=i;
+  return Math.exp(-lambda)*Math.pow(lambda,k)/fact;
+}
+function poissonCdf(k,lambda){
+  let sum=0;
+  for(let i=0;i<=k;i++) sum+=poissonPmf(i,lambda);
+  return sum;
+}
+function pct01(v){ return Math.round(clamp(v,0,1)*1000)/10; }
+function parseAvg(v,fallback){
+  const n=Number(v);
+  return Number.isFinite(n) && n>=0 ? n : fallback;
+}
+function bestScore(lambdaHome,lambdaAway){
+  let best={home:0,away:0,p:0};
+  for(let h=0;h<=6;h++) for(let a=0;a<=6;a++){
+    const p=poissonPmf(h,lambdaHome)*poissonPmf(a,lambdaAway);
+    if(p>best.p) best={home:h,away:a,p};
+  }
+  return {...best,probability:pct01(best.p)};
+}
+function findOdd(market,label){
+  if(!market?.values) return null;
+  const norm=x=>String(x||'').toLowerCase().replace(/\s+/g,' ').trim();
+  const target=norm(label);
+  const exact=market.values.find(v=>norm(v.value)===target);
+  if(exact) return exact.odd;
+  const loose=market.values.find(v=>norm(v.value).includes(target));
+  return loose?.odd || null;
+}
+function valueInfo(probabilityPct, odd){
+  if(!odd || odd<=1) return {odd:null,implied:null,edge:null,ev:null,isValue:false};
+  const p=probabilityPct/100;
+  const implied=1/odd;
+  const edge=p-implied;
+  const ev=p*odd-1;
+  return {
+    odd:Number(odd.toFixed(2)),
+    implied:pct01(implied),
+    edge:Math.round(edge*1000)/10,
+    ev:Math.round(ev*1000)/10,
+    isValue:ev>0.03
+  };
+}
+function buildGoalModel(homeStats,awayStats,goalMarket){
+  const hs=homeStats?.response || {};
+  const as=awayStats?.response || {};
+  const hf=hs.goals?.for?.average || {};
+  const ha=hs.goals?.against?.average || {};
+  const af=as.goals?.for?.average || {};
+  const aa=as.goals?.against?.average || {};
+
+  const homeFor=parseAvg(hf.home,parseAvg(hf.total,1.35));
+  const homeAgainst=parseAvg(ha.home,parseAvg(ha.total,1.20));
+  const awayFor=parseAvg(af.away,parseAvg(af.total,1.10));
+  const awayAgainst=parseAvg(aa.away,parseAvg(aa.total,1.35));
+
+  // Saját v1 modell: támadó átlag + ellenfél védekezési átlag, enyhe hazai pálya súllyal.
+  const lambdaHome=clamp((homeFor*0.58 + awayAgainst*0.42)*1.04,0.25,3.6);
+  const lambdaAway=clamp((awayFor*0.58 + homeAgainst*0.42)*0.98,0.20,3.4);
+  const lambdaTotal=lambdaHome+lambdaAway;
+
+  const over15=pct01(1-poissonCdf(1,lambdaTotal));
+  const over25=pct01(1-poissonCdf(2,lambdaTotal));
+  const over35=pct01(1-poissonCdf(3,lambdaTotal));
+  const under25=pct01(poissonCdf(2,lambdaTotal));
+  const btts=pct01((1-Math.exp(-lambdaHome))*(1-Math.exp(-lambdaAway)));
+  const home05=pct01(1-Math.exp(-lambdaHome));
+  const away05=pct01(1-Math.exp(-lambdaAway));
+  const home15=pct01(1-poissonCdf(1,lambdaHome));
+  const away15=pct01(1-poissonCdf(1,lambdaAway));
+
+  const playedHome=num(hs.fixtures?.played?.home,0);
+  const playedAway=num(as.fixtures?.played?.away,0);
+  const sample=Math.min(playedHome,playedAway);
+  const confidence=Math.round(clamp(52 + sample*3,55,92));
+
+  const markets=[
+    {key:'over15',label:'Over 1.5',probability:over15, value:valueInfo(over15,findOdd(goalMarket,'Over 1.5'))},
+    {key:'over25',label:'Over 2.5',probability:over25, value:valueInfo(over25,findOdd(goalMarket,'Over 2.5'))},
+    {key:'under25',label:'Under 2.5',probability:under25, value:valueInfo(under25,findOdd(goalMarket,'Under 2.5'))},
+    {key:'over35',label:'Over 3.5',probability:over35, value:valueInfo(over35,findOdd(goalMarket,'Over 3.5'))},
+    {key:'btts',label:'BTTS – Igen',probability:btts, value:{odd:null,implied:null,edge:null,ev:null,isValue:false}}
+  ];
+  const ranked=[...markets].sort((a,b)=>b.probability-a.probability);
+  const valueBets=markets.filter(x=>x.value.isValue).sort((a,b)=>(b.value.ev||0)-(a.value.ev||0));
+  return {
+    version:'Goal Model v1.0',
+    method:'Home/away attacking and defensive goal averages + independent Poisson distribution',
+    expectedGoals:{home:Number(lambdaHome.toFixed(2)),away:Number(lambdaAway.toFixed(2)),total:Number(lambdaTotal.toFixed(2))},
+    inputs:{homeFor:Number(homeFor.toFixed(2)),homeAgainst:Number(homeAgainst.toFixed(2)),awayFor:Number(awayFor.toFixed(2)),awayAgainst:Number(awayAgainst.toFixed(2)),playedHome,playedAway},
+    probabilities:{over15,over25,under25,over35,btts,home05,away05,home15,away15},
+    likelyScore:bestScore(lambdaHome,lambdaAway),
+    confidence,
+    markets,
+    bestProbability:ranked[0],
+    bestValue:valueBets[0] || null
+  };
+}
+
 async function handleApi(req,res,url){
   try{
     if(url.pathname==='/api/status') return json(res,200,{ok:true,provider:'API-FOOTBALL v3',configured:Boolean(API_KEY),timezone:TZ});
@@ -78,6 +185,28 @@ async function handleApi(req,res,url){
     if(url.pathname==='/api/live'){
       const data=await api('/fixtures?live=all',15_000);
       return json(res,200,{source:'api-football',results:data.results,matches:data.response.map(fixtureToMatch)});
+    }
+
+    const goalsDetail=url.pathname.match(/^\/api\/fixture\/(\d+)\/goals$/);
+    if(goalsDetail){
+      const id=goalsDetail[1];
+      const fx=await api(`/fixtures?id=${id}`,30_000);
+      const raw=fx.response?.[0];
+      if(!raw) return json(res,404,{error:'A meccs nem található.'});
+      const leagueId=raw.league?.id;
+      const season=raw.league?.season;
+      const homeId=raw.teams?.home?.id;
+      const awayId=raw.teams?.away?.id;
+      if(!leagueId || !season || !homeId || !awayId) return json(res,422,{error:'Nincs elég adat a gólmodellhez.'});
+      const [homeStats,awayStats,odds] = await Promise.all([
+        api(`/teams/statistics?league=${leagueId}&season=${season}&team=${homeId}`,30*60_000),
+        api(`/teams/statistics?league=${leagueId}&season=${season}&team=${awayId}`,30*60_000),
+        api(`/odds?fixture=${id}`,10*60_000).catch(()=>({response:[]}))
+      ]);
+      const bookmakers=odds.response?.[0]?.bookmakers || [];
+      const goalMarket=pickMarket(bookmakers,['goals over/under','over/under']);
+      const model=buildGoalModel(homeStats,awayStats,goalMarket);
+      return json(res,200,{source:'predictor-own-model',match:fixtureToMatch(raw),bookmaker:goalMarket?.bookmaker||null,model});
     }
     const detail=url.pathname.match(/^\/api\/fixture\/(\d+)\/analysis$/);
     if(detail){
