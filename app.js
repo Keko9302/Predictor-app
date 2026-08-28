@@ -15,12 +15,12 @@ const drawer = document.getElementById('drawer');
 const esc=s=>String(s??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 function initials(name){return String(name||'').split(/\s+/).map(x=>x[0]).join('').slice(0,3).toUpperCase()}
 function apiToUi(m){return {...m,homeShort:initials(m.home),awayShort:initials(m.away),odds:[0,0,0],goals:{line:'Elemzés',p:0,odd:0},corners:{line:'Elemzés',p:0,odd:0},cards:{line:'Elemzés',p:0,odd:0},formH:[],formA:[],stats:{goals:'—',corners:'—',cards:'—'},demo:false}}
-function sourceBadge(){return apiMode==='live'?'<span class="api-badge live">● VALÓDI API ADAT</span>':apiMode==='demo'?'<span class="api-badge">DEMO MÓD</span>':'<span class="api-badge">KAPCSOLÓDÁS…</span>'}
+function sourceBadge(){return apiMode==='live'?'<span class="api-badge live">● VALÓDI API ADAT</span>':apiMode==='error'?'<span class="api-badge">API HIBA</span>':apiMode==='demo'?'<span class="api-badge">DEMO MÓD</span>':'<span class="api-badge">KAPCSOLÓDÁS…</span>'}
 function formClass(x){return x==='W'?'w':x==='D'?'d':'l'}
 function marketCard(label,icon,obj,color,matchId,type,isDemo){const p=isDemo?`${obj.p}%`:'API';const odd=isDemo&&obj.odd?obj.odd.toFixed(2):'Részletek';return `<div class="market" data-market="${type}" data-id="${matchId}"><div class="market-title">${icon} ${label}</div><div class="market-line">${esc(obj.line)}</div><div class="prob ${color}">${p}</div><div class="progress"><span style="width:${isDemo?obj.p:35}%"></span></div><div class="odds">${odd}</div></div>`}
 function logoOrBadge(url,short){return url?`<img class="team-logo" src="${esc(url)}" alt="">`:`<div class="team-badge">${esc(short)}</div>`}
 function matchRow(m){const active=favorites.includes(m.id)?'active':'';const score=m.live?`<span class="live-score">${m.score.home ?? 0}–${m.score.away ?? 0}</span>`:'';return `<div class="match-item" data-open="${m.id}"><div><strong>${esc(m.time)}</strong><div class="muted" style="font-size:11px">${esc((m.league.split('·')[1]||m.league).trim())}</div></div><div class="mini-teams">${score}${esc(m.home)}<br>${esc(m.away)}</div><div class="odds-box">${m.demo?m.odds[0].toFixed(2):'›'}</div><button class="fav ${active}" data-fav="${m.id}">☆</button></div>`}
-function overview(){const m=matches[0];if(!m)return `<section class="card section"><h2>Nincs ma elérhető meccs.</h2>${sourceBadge()}</section>`;return `<div class="source-line">${sourceBadge()}</div><section class="section hero"><div class="league-row"><div class="league">🌍 ${esc(m.league)}</div><div class="muted">${m.live?'ÉLŐ':'Ma '+esc(m.time)}</div></div><div class="teams"><div class="team">${logoOrBadge(m.homeLogo,m.homeShort)}<div class="team-name">${esc(m.home)}</div></div><div class="vs">${m.live?`${m.score.home ?? 0}:${m.score.away ?? 0}`:'VS'}</div><div class="team">${logoOrBadge(m.awayLogo,m.awayShort)}<div class="team-name">${esc(m.away)}</div></div></div><div class="market-grid">${marketCard('Gólok','⚽',m.goals,'green',m.id,'goals',m.demo)}${marketCard('Szögletek','⚑',m.corners,'orange',m.id,'corners',m.demo)}${marketCard('Lapok','▰',m.cards,'yellow',m.id,'cards',m.demo)}</div></section>
+function overview(){const m=matches[0];if(!m)return `<section class="card section"><h2>${apiMode==='loading'?'Aktuális meccsek betöltése…':apiMode==='error'?'Az API átmenetileg nem elérhető.':'Nincs több aktuális mai meccs.'}</h2>${sourceBadge()}${apiError?`<p class="muted">${esc(apiError)}</p>`:''}</section>`;return `<div class="source-line">${sourceBadge()}</div><section class="section hero"><div class="league-row"><div class="league">🌍 ${esc(m.league)}</div><div class="muted">${m.live?'ÉLŐ':'Ma '+esc(m.time)}</div></div><div class="teams"><div class="team">${logoOrBadge(m.homeLogo,m.homeShort)}<div class="team-name">${esc(m.home)}</div></div><div class="vs">${m.live?`${m.score.home ?? 0}:${m.score.away ?? 0}`:'VS'}</div><div class="team">${logoOrBadge(m.awayLogo,m.awayShort)}<div class="team-name">${esc(m.away)}</div></div></div><div class="market-grid">${marketCard('Gólok','⚽',m.goals,'green',m.id,'goals',m.demo)}${marketCard('Szögletek','⚑',m.corners,'orange',m.id,'corners',m.demo)}${marketCard('Lapok','▰',m.cards,'yellow',m.id,'cards',m.demo)}</div></section>
 <section class="card"><div class="card-title">▥ FORMA / ADATFORRÁS</div>${m.demo?`<div class="form-row"><div><div class="form-list">${m.formH.map(x=>`<span class="form-pill ${formClass(x)}">${x}</span>`).join('')}</div><div style="text-align:center;margin-top:8px;font-weight:800">${esc(m.home)}</div></div><div class="muted">VS</div><div><div class="form-list">${m.formA.map(x=>`<span class="form-pill ${formClass(x)}">${x}</span>`).join('')}</div><div style="text-align:center;margin-top:8px;font-weight:800">${esc(m.away)}</div></div></div>`:`<p class="muted">A napi meccsek közvetlenül az API-FOOTBALL-ból érkeznek. Koppints valamelyik piacra a predikció és az elérhető oddsok lekéréséhez.</p>`}</section>
 <section class="card"><div class="card-head"><div class="card-title">▣ MAI MECCSEK</div><button class="ghost-btn" data-view="matches">ÖSSZES</button></div><div class="match-list">${matches.slice(1,8).map(matchRow).join('')}</div></section>`}
 function matchesView(){return `<section class="section"><div class="source-line">${sourceBadge()}</div><div class="card"><div class="card-title">MAI MECCSEK · ${matches.length}</div><div class="match-list">${matches.map(matchRow).join('')}</div></div></section>`}
@@ -100,7 +100,43 @@ async function openMarket(id,type){
   }catch(e){modalBody.innerHTML=`<h2>Nem sikerült az elemzés</h2><p class="muted">${esc(e.message)}</p>`;}
 }
 function showToast(msg){let t=document.querySelector('.toast');if(!t){t=document.createElement('div');t.className='toast';document.body.appendChild(t)}t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800)}
-async function loadApi(){try{const s=await fetch('/api/status');if(!s.ok)throw new Error();const status=await s.json();if(!status.configured){apiMode='demo';render(currentView);return}const r=await fetch('/api/today');if(!r.ok)throw new Error();const d=await r.json();matches=d.matches.slice(0,60).map(apiToUi);apiMode='live';render(currentView);showToast(`${matches.length} valódi meccs betöltve`)}catch{apiMode='demo';matches=structuredClone(demoMatches);render(currentView)}}
+async function loadApi(){
+  apiMode='loading';
+  apiError='';
+  render(currentView);
+  try{
+    const s=await fetch('/api/status',{cache:'no-store'});
+    if(!s.ok) throw new Error('Nem sikerült ellenőrizni az API kapcsolatot.');
+    const status=await s.json();
+    apiConfigured=Boolean(status.configured);
+    if(!apiConfigured){
+      apiMode='demo';
+      matches=structuredClone(demoMatches);
+      render(currentView);
+      return;
+    }
+    const r=await fetch('/api/today',{cache:'no-store'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error||'Nem sikerült betölteni a mai meccseket.');
+    matches=(d.matches||[]).map(apiToUi).sort((x,y)=>(x.timestamp||0)-(y.timestamp||0)).slice(0,60);
+    apiMode='live';
+    apiError='';
+    render(currentView);
+    showToast(`${matches.length} aktuális meccs betöltve`);
+  }catch(e){
+    apiError=e?.message||'Ismeretlen API hiba';
+    // Ha az API kulcs be van állítva, SOHA ne töltsük vissza a régi demo meccseket.
+    if(apiConfigured===false){
+      apiMode='demo';
+      matches=structuredClone(demoMatches);
+    }else{
+      apiMode='error';
+      // A már betöltött valódi lista maradjon meg; ha még nincs, üres lista jelenjen meg.
+      if(!Array.isArray(matches)) matches=[];
+    }
+    render(currentView);
+  }
+}
 document.getElementById('menuBtn').onclick=()=>{drawer.classList.add('open');drawer.setAttribute('aria-hidden','false')};document.getElementById('closeDrawer').onclick=()=>drawer.classList.remove('open');drawer.onclick=e=>{if(e.target===drawer)drawer.classList.remove('open')};document.querySelectorAll('.drawer-link').forEach(b=>b.onclick=()=>{drawer.classList.remove('open');render(b.dataset.view)});document.getElementById('modalClose').onclick=()=>modal.classList.remove('open');modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open')};document.getElementById('notifBtn').onclick=()=>showToast('Nincs új értesítés');document.getElementById('profileBtn').onclick=()=>showToast('Profil megnyitása');
 render('overview');loadApi();
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}))}
